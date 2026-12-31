@@ -2,6 +2,7 @@ package pgxmock
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -73,6 +74,51 @@ func TestBatchCloseStopsAtFirstError(t *testing.T) {
 	b.Queue("SELECT")
 	b.Queue("UPDATE")
 	assert.ErrorIs(t, mock.SendBatch(ctx, b).Close(), errBoom)
+}
+
+func TestBatchExplicitExecError(t *testing.T) {
+	for _, remaining := range []bool{false, true} {
+		t.Run(fmt.Sprintf("remaining=%t", remaining), func(t *testing.T) {
+			boom := &pgconn.PgError{Message: "boom"}
+			mock, err := NewConn()
+			require.NoError(t, err)
+			eb := mock.ExpectBatch()
+			eb.ExpectExec("select 1").WillReturnError(boom)
+			b := &pgx.Batch{}
+			b.Queue("select 1")
+			if remaining {
+				eb.ExpectExec("select 2").Maybe().WillReturnResult(NewResult("SELECT", 1))
+				b.Queue("select 2")
+			}
+			br := mock.SendBatch(ctx, b)
+			_, err = br.Exec()
+			require.Same(t, boom, err)
+			_, err = br.Exec()
+			assert.Same(t, boom, err)
+			rows, err := br.Query()
+			assert.Same(t, boom, err)
+			rows.Close()
+			assert.Same(t, boom, br.QueryRow().Scan())
+			assert.Same(t, boom, br.Close())
+			assert.Same(t, boom, br.Close())
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestBatchExplicitBeginExecErrorClosesTx(t *testing.T) {
+	boom := errors.New("begin failed")
+	mock, err := NewConn()
+	require.NoError(t, err)
+	mock.ExpectBatch().ExpectExec("begin").WillReturnError(boom)
+	b := &pgx.Batch{}
+	b.BeginTx(pgx.TxOptions{})
+	br := mock.SendBatch(ctx, b)
+	_, err = br.Exec()
+	require.Same(t, boom, err)
+	assert.Same(t, boom, br.Close())
+	assert.ErrorIs(t, br.Tx().Rollback(ctx), pgx.ErrTxClosed)
+	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestBatchCloseReadsUnreadQueries(t *testing.T) {

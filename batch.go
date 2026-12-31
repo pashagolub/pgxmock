@@ -49,6 +49,7 @@ func (br *batchResults) Exec() (pgconn.CommandTag, error) {
 		return pgconn.NewCommandTag(""), err
 	}
 	ct, err := br.mock.Exec(br.ctx, query, arguments...)
+	br.err = err
 	return ct, br.checkBegin(err, br.qqIdx == 1)
 }
 
@@ -84,18 +85,17 @@ func (r beginRow) Scan(dest ...any) error {
 }
 
 func (br *batchResults) Close() error {
-	if br.err != nil {
-		br.closed = true
-		return br.err
-	}
 	if br.closed {
-		return nil
+		return br.err
 	}
 	// Read and run fn for all remaining items
 	for br.err == nil && br.batch != nil && br.qqIdx < len(br.batch.QueuedQueries) {
 		idx := br.qqIdx
 		if qq := br.batch.QueuedQueries[idx]; qq != nil {
-			br.err = errors.Join(br.err, br.callQuedQueryFn(qq))
+			err := br.callQuedQueryFn(qq)
+			if br.err == nil {
+				br.err = errors.Join(br.err, err)
+			}
 		}
 		if br.qqIdx == idx {
 			// a nil query, or a callback that did not read its result, must
